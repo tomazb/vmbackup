@@ -1,0 +1,60 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      minio:
+        description: Run the optional MinIO service-container job
+        type: boolean
+        default: false
+
+jobs:
+  shellcheck:
+    name: shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ShellCheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - name: Run ShellCheck
+        run: bash tests/run_shellcheck.sh
+
+  bats:
+    name: bats
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install bats
+        run: sudo apt-get update && sudo apt-get install -y bats
+      - name: Run the test suite
+        run: bash tests/run_bats.sh
+
+  # Not run on push or pull_request. Start it by hand with the minio input
+  # when rclone integration tests against a local S3 service are added.
+  # The service block is the container those tests would use (S3 API on
+  # port 9000). This job only checks that the endpoint answers.
+  minio:
+    name: minio
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.minio }}
+    runs-on: ubuntu-latest
+    services:
+      minio:
+        image: quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z
+        env:
+          MINIO_ROOT_USER: minioadmin
+          MINIO_ROOT_PASSWORD: minioadmin
+        ports:
+          - 9000:9000
+        options: >-
+          --health-cmd "mc ready local"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+          --health-start-period 5s
+    steps:
+      - name: MinIO live endpoint
+        run: |
+          curl -fsS "http://127.0.0.1:9000/minio/health/live"
+          printf '\n%s\n' "MinIO answered. Rclone integration tests are not part of this job yet."
