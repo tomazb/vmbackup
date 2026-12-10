@@ -1,7 +1,8 @@
-# Pre-existing ShellCheck 0.9.0 findings. A full-tree scan of the 0.6.3
-# scripts reported 0 errors, 322 warnings and 590 notes. Those codes are
-# disabled so CI stays green without editing runtime scripts. A finding
-# whose code is not listed here still fails the run.
+# Pre-existing findings. ShellCheck 0.9.0 on the 0.6.3 scripts reported
+# 0 errors, 322 warnings and 590 notes. ubuntu-latest ships 0.11.0, which
+# also reports SC2329 (20) for functions 0.9.0 counted as SC2317. Those
+# codes are disabled so CI stays green without editing runtime scripts. A
+# finding whose code is not listed here still fails the run.
 #
 # warning:
 #   SC2155  declare and assign separately (199)
@@ -12,6 +13,9 @@
 #   SC2038  find -print0 with xargs -0 (1)
 # note:
 #   SC2317  command appears unreachable (523); traps and indirect calls
+#   SC2329  function is never invoked (20). ShellCheck 0.11.0 on
+#           ubuntu-latest reports this. 0.9.0 reported the same
+#           functions under SC2317.
 #   SC2012  use find instead of ls (20)
 #   SC2181  check the exit code directly (12)
 #   SC2086  quote expansions (10)
@@ -23,4 +27,4 @@
 #   SC2026  unquoted command substitution inside quotes (2)
 #   SC2001  prefer parameter expansion to sed (2)
 #   SC2002  useless cat (1)
-disable=SC2155,SC2034,SC1090,SC2064,SC2053,SC2038,SC2317,SC2012,SC2181,SC2086,SC2005,SC2162,SC2015,SC1091,SC2295,SC2026,SC2001,SC2002
+disable=SC2155,SC2034,SC1090,SC2064,SC2053,SC2038,SC2317,SC2329,SC2012,SC2181,SC2086,SC2005,SC2162,SC2015,SC1091,SC2295,SC2026,SC2001,SC2002
