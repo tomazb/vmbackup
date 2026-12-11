@@ -1,0 +1,54 @@
+name: ci
+
+# A pull request runs once, from the pull_request event. A push runs only on
+# main, so a branch with an open pull request is not built twice.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shellcheck:
+    name: shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The baseline counts belong to one ShellCheck version, named in the
+      # baseline header. Install that release; the runner's own copy changes
+      # with the image and has already broken this job once.
+      - name: Install the pinned ShellCheck
+        run: |
+          version=$(sed -n 's/^# shellcheck-version: //p' tests/shellcheck-baseline.tsv)
+          if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "tests/shellcheck-baseline.tsv names no usable ShellCheck version: '$version'" >&2
+            exit 1
+          fi
+          curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/v${version}/shellcheck-v${version}.linux.x86_64.tar.xz" \
+            | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/shellcheck-v${version}" >> "$GITHUB_PATH"
+      - name: Run ShellCheck
+        env:
+          SHELLCHECK_REQUIRE_PINNED: "1"
+        run: bash tests/run_shellcheck.sh
+
+  bats:
+    name: bats
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install bats
+        run: sudo apt-get update && sudo apt-get install -y bats
+      # The suite runs under LC_ALL=C. One test pins the byte helpers under a
+      # comma-decimal locale and skips when none is installed.
+      - name: Add a comma-decimal locale
+        run: sudo locale-gen de_DE.UTF-8
+      - name: Run the test suite
+        run: bash tests/run_bats.sh
