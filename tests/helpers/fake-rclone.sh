@@ -2,12 +2,16 @@
 # Stand-in for rclone. Records every invocation and returns a scripted result.
 #
 # Control directory ($FAKE_RCLONE_DIR):
-#   args            arguments, one per line; a blank line ends each invocation
+#   calls/<n>       arguments of the n-th invocation (from 1), one per line
 #   seq_<sub>       exit codes, one per line, consumed from the top
 #   rc_<sub>        exit code used when seq_<sub> is missing or empty
 #   stdout_<sub>    stdout to print instead of the built-in body
 #   stderr_<sub>    stderr printed when the exit code is non-zero
 #   fail_stderr     fallback stderr for any non-zero exit
+#   errors_to       "log": write that error text to --log-file=... instead of
+#                   stderr. This is what rclone does. rclone 1.75.2 run with
+#                   --log-file left stdout and stderr empty on failure. The
+#                   default is stderr, which the SharePoint driver reads.
 #   logbody         appended to --log-file=... only when the exit code is 0
 
 set -u
@@ -19,10 +23,16 @@ if [[ -z $dir ]]; then
 fi
 mkdir -p "$dir"
 
-{
-  printf '%s\n' "$@"
-  printf '\n'
-} >> "$dir/args"
+mkdir -p "$dir/calls"
+call_no=1
+while [[ -e $dir/calls/$call_no ]]; do
+  call_no=$((call_no + 1))
+done
+if [[ $# -gt 0 ]]; then
+  printf '%s\n' "$@" > "$dir/calls/$call_no"
+else
+  : > "$dir/calls/$call_no"
+fi
 
 sub=${1:-}
 log_file=
@@ -56,10 +66,18 @@ elif [[ $sub == about ]]; then
 fi
 
 if [[ $rc -ne 0 ]]; then
+  err_file=
   if [[ -f $dir/stderr_$sub ]]; then
-    cat "$dir/stderr_$sub" >&2
+    err_file=$dir/stderr_$sub
   elif [[ -f $dir/fail_stderr ]]; then
-    cat "$dir/fail_stderr" >&2
+    err_file=$dir/fail_stderr
+  fi
+  if [[ -n $err_file ]]; then
+    if [[ -n $log_file && -f $dir/errors_to && $(<"$dir/errors_to") == log ]]; then
+      cat "$err_file" >> "$log_file"
+    else
+      cat "$err_file" >&2
+    fi
   fi
 fi
 

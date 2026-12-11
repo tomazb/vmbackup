@@ -1,7 +1,10 @@
 #!/usr/bin/env bats
 # bats runs each test in its own shell. ShellCheck reports assignments there
 # as lost subshell state (SC2030/SC2031); within a single test they are not.
-# shellcheck disable=SC2030,SC2031
+# The code under test reads its settings from global variables and calls some
+# functions by name, so assignments and functions here are used by sourced
+# files ShellCheck does not follow (SC2034, SC2329).
+# shellcheck disable=SC2030,SC2031,SC2034,SC2329
 # De facto contract between replication_cloud_module.sh and a cloud driver.
 #
 # The module sources every cloud_transport_*.sh. For an enabled destination
@@ -24,6 +27,12 @@
 # into CLOUD_REPLICATION_DEST_*[destination name]. Decoy entry points
 # (init, sync, verify, cleanup, test_connection, check_quota, get_free_space)
 # are never called. Dry-run calls rclone itself and does not enter the driver.
+
+#
+# Tests tagged known-bug pass because of a bug that is not fixed yet. The
+# comment above each one names the bug. When the bug is fixed the test is
+# expected to change; that is not a regression. List them with
+#   bats --filter-tags known-bug tests
 
 load 'helpers/setup'
 
@@ -104,6 +113,10 @@ setup() {
   assert_eq "${#CLOUD_REPLICATION_DEST_STATUS[@]}" "1"
 }
 
+# KNOWN BUG: the module leaves the status line to the driver. A driver that
+# returns non-zero without appending one fails the batch and then is missing
+# from the email report and from SQLite.
+# bats test_tags=known-bug
 @test "failure without a driver status line increments errors and records nothing" {
   set_dest 1 yes primary
   FAKE_UPLOAD_RC=1
@@ -128,6 +141,10 @@ setup() {
   assert_eq "${CLOUD_REPLICATION_DEST_SPACE_KNOWN[primary]}" "0"
 }
 
+# KNOWN BUG: the module does not clear the CLOUD_TRANSPORT_* globals before an
+# upload. A driver that leaves them unset reports the previous destination's
+# throttle count, bandwidth cap and free space as its own.
+# bats test_tags=known-bug
 @test "metrics are not cleared between destinations" {
   set_dest 1 yes first
   set_dest 2 yes second
@@ -155,7 +172,7 @@ setup() {
   call cloud_replication_process_destination 1 "$TMP/src"
   assert_eq "$status" "1"
   assert_eq "${CLOUD_REPLICATION_DEST_STATUS[0]}" "orphan|failed|0|0|0|No transport for nosuch"
-  [[ ! -f $FAKE_RCLONE_DIR/args ]]
+  assert_rclone_calls
 }
 
 @test "an expired secret skips the driver and a critical secret does not" {
@@ -182,9 +199,10 @@ setup() {
   call cloud_replication_process_destination 1 "$TMP/src"
   assert_eq "$status" "0"
   refute_file_has "$FAKE_DRIVER_LOG" "upload "
-  assert_file_has "$FAKE_RCLONE_DIR/args" "lsd"
-  assert_file_has "$FAKE_RCLONE_DIR/args" "sharepoint:"
-  assert_file_has "$FAKE_RCLONE_DIR/args" "about"
+  assert_rclone_calls lsd lsd about
+  assert_call_is 1 lsd sharepoint: --max-depth 0
+  assert_call_is 2 lsd sharepoint:VMBackups/
+  assert_call_is 3 about sharepoint:
   assert_contains "${CLOUD_REPLICATION_DEST_STATUS[0]}" "dry-run-ok"
   assert_contains "${CLOUD_REPLICATION_DEST_STATUS[0]}" "Dry run passed"
 }
@@ -196,7 +214,7 @@ setup() {
   call cloud_replication_process_destination 1 "$TMP/src"
   assert_eq "$status" "1"
   assert_contains "${CLOUD_REPLICATION_DEST_STATUS[0]}" "dry-run-failed"
-  refute_file_has "$FAKE_RCLONE_DIR/args" "about"
+  assert_rclone_calls lsd
 }
 
 @test "dry-run still passes when the destination path listing fails" {
@@ -206,7 +224,7 @@ setup() {
   call cloud_replication_process_destination 1 "$TMP/src"
   assert_eq "$status" "0"
   assert_contains "${CLOUD_REPLICATION_DEST_STATUS[0]}" "dry-run-ok"
-  assert_file_has "$FAKE_RCLONE_DIR/args" "about"
+  assert_rclone_calls lsd lsd about
 }
 
 @test "batch calls uploads in index order and skips a disabled slot" {

@@ -2,9 +2,13 @@
 # Fake provider driver. Tests copy this file to cloud_transport_fake.sh and
 # point the cloud replication module at that directory. It records every
 # entry point the module might call. Only upload is part of the contract.
+# The module reads the CLOUD_TRANSPORT_* globals set here after it sources this
+# file; ShellCheck sees only the assignments (SC2034).
+# shellcheck disable=SC2034
 
 : "${FAKE_DRIVER_LOG:=/dev/null}"
-: "${TMP:=/tmp}"
+# setup_sandbox exports TMP. Stop here if it is missing; never fall back to /tmp.
+: "${TMP:?cloud_transport_fake.sh needs the sandbox TMP}"
 
 printf '%s\n' "sourced fake" >> "$FAKE_DRIVER_LOG"
 

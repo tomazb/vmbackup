@@ -26,6 +26,31 @@ setup() {
   assert_eq "$(tu_parse_bytes "")" "0"
 }
 
+# KNOWN BUG: numfmt follows the host locale. Under a comma-decimal locale the
+# formatter prints "1,5KiB", and the parser reads the "." in rclone's
+# "489.967 MiB" as a thousands separator: the result is 1000 times too large.
+# The driver feeds rclone's stats line to the parser, so a host with such a
+# system locale reports wrong transfer sizes. The rest of the suite runs under
+# LC_ALL=C (helpers/setup.bash) and does not see this.
+# bats test_tags=known-bug
+@test "byte helpers give different values under a comma-decimal locale" {
+  local locale_name='' candidate
+  for candidate in de_DE.utf8 sl_SI.utf8; do
+    if locale -a 2>/dev/null | grep -F -x -q -e "$candidate"; then
+      locale_name=$candidate
+      break
+    fi
+  done
+  if [[ -z $locale_name ]]; then
+    skip "neither de_DE.utf8 nor sl_SI.utf8 is installed"
+  fi
+  # The exact wrong values depend on the host's numfmt and locale data, so the
+  # test asserts only that they are not the C-locale values. A fix that pins
+  # the numeric locale makes both lines fail; then assert equality instead.
+  [[ $(LC_ALL=$locale_name tu_format_bytes 1536) != "1.5KiB" ]]
+  [[ $(LC_ALL=$locale_name tu_parse_bytes "489.967 MiB") != "513767637" ]]
+}
+
 @test "rate, elapsed time and ETA use the documented sentinels" {
   assert_eq "$(tu_format_rate 0)" "--"
   assert_eq "$(tu_format_rate -1)" "--"

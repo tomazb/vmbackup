@@ -1,9 +1,17 @@
 #!/usr/bin/env bats
 # bats runs each test in its own shell. ShellCheck reports assignments there
 # as lost subshell state (SC2030/SC2031); within a single test they are not.
-# shellcheck disable=SC2030,SC2031
+# The code under test reads its settings from global variables and calls some
+# functions by name, so assignments and functions here are used by sourced
+# files ShellCheck does not follow (SC2034, SC2329).
+# shellcheck disable=SC2030,SC2031,SC2034,SC2329
 # Cloud replication module behaviour around the driver: init, lock, cancellation,
-# reporting, and the standalone CLI. The CLI tests record current behaviour.
+# reporting, and the standalone CLI.
+#
+# Tests tagged known-bug pass because of a bug that is not fixed yet. The
+# comment above each one names the bug. When the bug is fixed the test is
+# expected to change; that is not a regression. List them with
+#   bats --filter-tags known-bug tests
 
 load 'helpers/setup'
 
@@ -22,17 +30,31 @@ setup() {
 
 @test "a disabled config initialises without rclone" {
   write_config 'CLOUD_REPLICATION_ENABLED="no"'
-  PATH=/usr/bin:/bin
-  call cloud_replication_init
+  local no_rclone
+  no_rclone=$(path_without_rclone)
+  # The fixture itself: this PATH must not find rclone on any host.
+  PATH=$no_rclone run command -v rclone
+  assert_eq "$status" "1"
+  PATH=$no_rclone call cloud_replication_init
   assert_eq "$status" "0"
   assert_eq "$CLOUD_REPLICATION_INITIALIZED" "0"
+  assert_rclone_calls
 }
 
 @test "an enabled config fails when rclone is not on PATH" {
   write_config 'CLOUD_REPLICATION_ENABLED="yes"'
-  PATH=/usr/bin:/bin
-  call cloud_replication_init
+  local no_rclone
+  no_rclone=$(path_without_rclone)
+  PATH=$no_rclone run cloud_replication_init
   assert_eq "$status" "1"
+  assert_contains "$output" "rclone is not installed"
+  assert_rclone_calls
+
+  # Control: the same PATH with rclone added initialises. The failure above
+  # is the missing rclone, not some other tool the short PATH left out.
+  PATH=$FAKE_BIN:$no_rclone run cloud_replication_init
+  assert_eq "$status" "0"
+  assert_contains "$output" "initialized successfully"
 }
 
 @test "an enabled config fails when the transports directory is missing" {
@@ -139,17 +161,19 @@ EOF
   kill "$SLEEPER"
   wait "$SLEEPER" || true
   SLEEPER=
-  printf '%s\n' 999999 > "$CLOUD_REPLICATION_LOCKFILE"
+  local dead
+  dead=$(dead_pid)
+  printf '%s\n' "$dead" > "$CLOUD_REPLICATION_LOCKFILE"
   touch -d '10 seconds ago' "$CLOUD_REPLICATION_LOCKFILE"
   call cloud_replication_acquire_lock
   assert_eq "$status" "1"
-  assert_eq "$(cat "$CLOUD_REPLICATION_LOCKFILE")" "999999"
+  assert_eq "$(cat "$CLOUD_REPLICATION_LOCKFILE")" "$dead"
 }
 
 @test "a stale lock whose owner is dead is replaced" {
   CLOUD_REPLICATION_USE_LOCKFILE=yes
   CLOUD_REPLICATION_LOCK_TIMEOUT=60
-  printf '%s\n' 999999 > "$CLOUD_REPLICATION_LOCKFILE"
+  dead_pid > "$CLOUD_REPLICATION_LOCKFILE"
   touch -d '2 hours ago' "$CLOUD_REPLICATION_LOCKFILE"
   call cloud_replication_acquire_lock
   assert_eq "$status" "0"
@@ -160,7 +184,7 @@ EOF
 
 @test "release removes only a lock this process owns" {
   CLOUD_REPLICATION_USE_LOCKFILE=yes
-  printf '%s\n' 999999 > "$CLOUD_REPLICATION_LOCKFILE"
+  dead_pid > "$CLOUD_REPLICATION_LOCKFILE"
   cloud_replication_release_lock
   [[ -f $CLOUD_REPLICATION_LOCKFILE ]]
   printf '%s\n' "$$" > "$CLOUD_REPLICATION_LOCKFILE"
@@ -227,6 +251,11 @@ EOF
   assert_eq "$output" ""
 }
 
+# KNOWN BUG: --status, --test and --dry-run walk slots 1..<number of enabled
+# destinations>, not the destination indexes. With slot 1 disabled and slot 2
+# enabled the count is 1: slot 2 is never reached, and --status and --dry-run
+# probe the disabled slot 1. The batch walks to the highest index.
+# bats test_tags=known-bug
 @test "cli --status stops at the enabled count and misses a later destination" {
   write_config "$(cat <<'EOF'
 CLOUD_REPLICATION_ENABLED="yes"
@@ -249,10 +278,14 @@ EOF
   assert_eq "$status" "0"
   assert_contains "$output" "Destination 1: first"
   [[ $output != *"Destination 2:"* ]]
-  assert_file_has "$FAKE_RCLONE_DIR/args" "first:"
-  refute_file_has "$FAKE_RCLONE_DIR/args" "second:"
+  assert_rclone_calls version lsd about
+  assert_call_is 2 lsd first: --max-depth 0
+  assert_call_is 3 about first:
 }
 
+# KNOWN BUG: the same 1..<enabled count> walk. Slot 1 is disabled and skipped,
+# slot 2 is never reached, so --test reports no enabled destinations.
+# bats test_tags=known-bug
 @test "cli --test has the same enabled-count bound" {
   write_config "$(cat <<'EOF'
 CLOUD_REPLICATION_ENABLED="yes"
@@ -273,9 +306,14 @@ EOF
   run bash "$ROOT/modules/replication_cloud_module.sh" --test
   assert_eq "$status" "0"
   assert_contains "$output" "No enabled destinations"
-  refute_file_has "$FAKE_RCLONE_DIR/args" "second:"
+  # Only the dependency check ran: no destination was probed.
+  assert_rclone_calls version
 }
 
+# KNOWN BUG: the same 1..<enabled count> walk, and --dry-run ignores the
+# credential check's result: slot 1 is disabled and its secret expired in
+# 2000, yet it is probed and the run exits 0.
+# bats test_tags=known-bug
 @test "cli --dry-run probes the disabled slot and ignores a later enabled one" {
   write_config "$(cat <<'EOF'
 CLOUD_REPLICATION_ENABLED="yes"
@@ -298,8 +336,10 @@ EOF
   export SCRIPT_DIR CONFIG_INSTANCE PATH FAKE_RCLONE_DIR STATE_DIR BACKUP_PATH
   run bash "$ROOT/modules/replication_cloud_module.sh" --dry-run "$TMP/src"
   assert_eq "$status" "0"
-  assert_file_has "$FAKE_RCLONE_DIR/args" "first:"
-  refute_file_has "$FAKE_RCLONE_DIR/args" "second:"
+  assert_rclone_calls version lsd lsd about
+  assert_call_is 2 lsd first: --max-depth 0
+  assert_call_is 3 lsd first:one/
+  assert_call_is 4 about first:
   assert_contains "$output" "Dry run complete"
 }
 
@@ -336,10 +376,9 @@ EOF
   assert_eq "${CLOUD_REPLICATION_DEST_TOTAL[sp]}" "0"
   assert_eq "${CLOUD_REPLICATION_DEST_SPACE_KNOWN[sp]}" "0"
   assert_contains "${CLOUD_REPLICATION_DEST_STATUS[0]}" "sp|success|1572864|2|"
-  assert_file_has "$FAKE_RCLONE_DIR/args" "sync"
-  assert_file_has "$FAKE_RCLONE_DIR/args" "check"
-  assert_file_has "$FAKE_RCLONE_DIR/args" "--checksum"
-  assert_file_has "$FAKE_RCLONE_DIR/args" "--one-way"
-  assert_file_has "$FAKE_RCLONE_DIR/args" "sharepoint:VMBackups/"
+  assert_rclone_calls version sync check
+  assert_call_seq 2 "$TMP/src" sharepoint:VMBackups/
+  assert_call_seq 3 check --checksum --one-way
+  assert_call_seq 3 "$TMP/src" sharepoint:VMBackups/
   refute_file_has "$FAKE_RCLONE_DIR/tools.log" "virsh"
 }
